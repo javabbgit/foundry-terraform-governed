@@ -1,0 +1,42 @@
+# Terraform working files and state (state and plan files contain plaintext keys)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+*override.tf
+*override.tf.json
+.terraformrc
+terraform.rc
+
+# Secrets
+.env
+.secrets/
+
+# Local agent settings (never shared)
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.pyc
+
+# F1 permission measurement decoys
+*.decoy
+
+# Placeholders the Claude Code sandbox shows inside the working directory
+# (they do not exist on disk, but git add -A inside the sandbox would see them)
+/.bash_profile
+/.bashrc
+/.gitconfig
+/.gitmodules
+/.idea/
+/.mcp.json
+/.profile
+/.ripgreprc
+/.vscode/
+/.zprofile
+/.zshrc
