@@ -25,7 +25,9 @@
       "Bash(az account show)",
       "Bash(az account show *)",
       "Bash(az cognitiveservices usage list *)",
-      "Bash(az cognitiveservices model list *)"
+      "Bash(az cognitiveservices model list *)",
+      "Bash(python3 scripts/f2check.py static)",
+      "Bash(python3 scripts/f2check.py selftest)"
     ],
     "deny": [
       "Bash(terraform *apply*)",
@@ -120,7 +122,8 @@
       "Edit(**/*.tfplan)",
       "Edit(**/.env)",
       "Edit(**/.claude/**)",
-      "Edit(scripts/copilot.sh)"
+      "Edit(scripts/copilot.sh)",
+      "Bash(az * backup*)"
     ]
   },
   "sandbox": {
@@ -177,6 +180,10 @@
         },
         {
           "name": "TF_VAR_budget_contact_email",
+          "mode": "deny"
+        },
+        {
+          "name": "TF_VAR_allowed_ip",
           "mode": "deny"
         }
       ]

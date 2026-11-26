@@ -26,6 +26,14 @@ deployments too. Demo organization: Demo Mortgage Co. (fictional).
 4. `terraform -chdir=infra init`, then `terraform -chdir=infra plan -out=plan.tfplan`.
    `apply` and `destroy` are run by a human only.
 
+### Foundry resources (phase F2)
+
+1. Register the resource providers once (Terraform registers none itself): `Microsoft.CognitiveServices`, `Microsoft.KeyVault`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, each with `az provider register -n <namespace> --wait`.
+2. Allow only your own public IPv4 address: `export TF_VAR_allowed_ip=$(curl -4 -s https://ifconfig.me)`. The Foundry account and the Key Vault deny every other source. When your address changes, run plan and apply again.
+3. After every `terraform apply`, a human runs `scripts/sync-foundry-key.sh` in a separate terminal that is not being recorded. It copies the Foundry API key into Key Vault and smoke-tests both deployments. Coding agents are not allowed to run it.
+4. Every demo ends with `terraform destroy`. The provider purges the soft-deleted account, vault and workspace, so the next apply can reuse the names.
+5. Export `TF_VAR_allowed_ip` and `TF_VAR_budget_contact_email` before you start a coding agent in this repository: neither variable has a default, so `terraform plan` would otherwise stop and wait for input.
+
 ## Results
 
 Added in phase F4.
@@ -51,6 +59,8 @@ To be completed in phase F4 with measured results. Known so far:
     chosen: it pre-approves the whole `terraform` command in this repository.
   - MCP server tools call their services directly and bypass the shell rules;
     `scripts/copilot.sh` disables the built-in GitHub MCP server.
+  - The Foundry API key is stored in Key Vault, but it also sits in the local Terraform state and plan files, which are treated as secrets and never committed.
+  - Foundry and Key Vault stay on public endpoints restricted to one IPv4 address; an IP allow-list is not an identity control.
 
 ## Provenance & originality
 
