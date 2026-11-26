@@ -61,6 +61,7 @@ To be completed in phase F4 with measured results. Known so far:
     `scripts/copilot.sh` disables the built-in GitHub MCP server.
   - The Foundry API key is stored in Key Vault, but it also sits in the local Terraform state and plan files, which are treated as secrets and never committed.
   - Foundry and Key Vault stay on public endpoints restricted to one IPv4 address; an IP allow-list is not an identity control.
+  - Network rules are verified from a second egress with an Entra token: Foundry checks credentials before the firewall, so a request without a key gets 401 from any network.
 
 ## Provenance & originality
 

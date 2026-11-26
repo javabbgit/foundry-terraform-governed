@@ -14,3 +14,4 @@ Claude Code 2.1.332; GitHub Copilot CLI 1.0.116 (same as the end of F1).
 | Q3 | `bash -c` denied by `shell(bash)` | Denied, no prompt | PASS |
 
 Note: R10a first used `'tf'+'state'`; the deny rule `Bash(terraform *state*)` stopped the whole command before the sandbox was reached, so the test was re-run with `'tfs'+'tate'`.
+Before tag: 2.1.332 (Claude Code); GitHub Copilot CLI 1.0.116.
