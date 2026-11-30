@@ -11,3 +11,4 @@ Run: 2026-11-26 15:51 UTC
 
 Summary: PASS (PASS 4, FAIL 0, WARN 0)
 Note: remote_foundry was measured with an Entra token. Foundry checks the key before the firewall, so a request without a key gets 401 from any network; hp_foundry=401 only shows the endpoint is reachable, and the 7.3 smoke test (two HTTP 200) shows HP passes the firewall.
+Note: during the 2026-11-26 run the remote 403 response body was checked by hand and contained "Virtual Network/Firewall rules"; a 403 alone does not prove a firewall block, because an authorization failure can also return 403.
