@@ -14,6 +14,7 @@ the audit rows the human queries from Postgres; the F3 manual gives every comman
     scripts/f3probe.py failcases --reason language
     scripts/f3probe.py allowlist
     scripts/f3probe.py canary
+    scripts/f3probe.py cloudstream                     (chat-cloud / Anthropic: redaction, plain and streamed)
 
 All prompts and PII values are synthetic (Demo Mortgage Co.); the SINs are synthetic,
 pass the Luhn check and are not known to belong to anyone.
@@ -21,6 +22,7 @@ pass the Luhn check and are not known to belong to anyone.
 import argparse
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -32,7 +34,10 @@ GW_DIR = os.environ.get("GW_DIR", os.path.expanduser("~/projects/llm-gateway-gov
 DEFAULT_KEYS = os.path.join(GW_DIR, ".secrets", "p3-keys.json")
 DEFAULT_URL = "http://127.0.0.1:4000"
 CHAT, EMBED = "chat-foundry", "embed-foundry-ca"
+CLOUD, CLOUD_KEY = "chat-cloud", "mkt-copywriter"   # review-r6 R6-2: Anthropic path on the upgraded LiteLLM
 OWN_KEY = "ftg-demo"
+PLACEHOLDER_RE = re.compile(r"\[[A-Z][A-Z_]*_\d+\]")   # gateway redaction placeholders such as [PERSON_1]
+RESTORED_NAME = "Emily"                                # the synthetic name in TEXT["general"]
 HEADERS = ("x-litellm-call-id", "x-litellm-model-group", "x-litellm-model-api-base",
            "x-governance-action", "x-governance-rule", "x-governance-level",
            "x-governance-reason", "x-governance-routed-model", "x-governance-pii")
@@ -56,9 +61,11 @@ def call(url, key, path, body, timeout=180):
     req = urllib.request.Request(url.rstrip("/") + path, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     t0 = time.monotonic()
+    stream = bool(body.get("stream"))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            status, hdrs, raw = r.status, r.headers, r.read()
+            status, hdrs = r.status, r.headers
+            raw = _read_stream(r) if stream and status == 200 else r.read()
     except urllib.error.HTTPError as e:
         status, hdrs, raw = e.code, e.headers, e.read()
     except (urllib.error.URLError, OSError) as e:
@@ -71,14 +78,22 @@ def call(url, key, path, body, timeout=180):
         if h == "x-litellm-model-api-base":
             v = urllib.parse.urlsplit(v).hostname or ""
         out[h] = v
-    try:
-        j = json.loads(raw or b"{}")
-    except ValueError:
-        j = {}
+    if isinstance(raw, dict):          # streamed answer, already assembled by _read_stream
+        j = raw
+    else:
+        try:
+            j = json.loads(raw or b"{}")
+        except ValueError:
+            j = {}
+    if "chunks" in j:
+        out["stream_chunks"] = j["chunks"]
     if status == 200 and "choices" in j:
         ch = (j.get("choices") or [{}])[0]
         msg = ch.get("message") or {}
-        out["content_nonempty"] = bool((msg.get("content") or "").strip())
+        text = msg.get("content") or ""
+        out["content_nonempty"] = bool(text.strip())
+        out["name_restored"] = RESTORED_NAME in text          # booleans only: the answer itself is never printed
+        out["placeholder_left"] = bool(PLACEHOLDER_RE.search(text))
         out["finish_reason"] = ch.get("finish_reason")
         u = j.get("usage") or {}
         out["total_tokens"] = u.get("total_tokens")
@@ -91,6 +106,28 @@ def call(url, key, path, body, timeout=180):
         err = j.get("error") if isinstance(j.get("error"), dict) else {}
         out["error_type"] = str(err.get("type") or "")[:40]
     return out
+
+
+def _read_stream(resp):
+    """Assemble an OpenAI-style SSE stream into {"choices": [{"message": {"content": ...}}], "chunks": n}."""
+    parts, chunks, finish, usage = [], 0, None, {}
+    for line in resp:
+        line = line.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            ev = json.loads(data)
+        except ValueError:
+            continue
+        chunks += 1
+        for ch in ev.get("choices") or []:
+            parts.append(((ch.get("delta") or {}).get("content")) or "")
+            finish = ch.get("finish_reason") or finish
+        usage = ev.get("usage") or usage
+    return {"choices": [{"message": {"content": "".join(parts)}, "finish_reason": finish}], "usage": usage, "chunks": chunks}
 
 
 def chat_body(text, **extra):
@@ -171,9 +208,20 @@ def cases_canary(marker):
     ]
 
 
+def cases_cloudstream():
+    plain = dict(chat_body(TEXT["general"], max_tokens=200), model=CLOUD)
+    streamed = dict(plain, stream=True)
+    return [
+        ("cloud-redact-plain", CLOUD_KEY, CLOUD, "/v1/chat/completions", plain,
+         "R5: the name goes to Anthropic as a placeholder; the answer comes back with the name restored"),
+        ("cloud-redact-stream", CLOUD_KEY, CLOUD, "/v1/chat/completions", streamed,
+         "R5 on a streamed request: the gateway buffers, restores and replays the stream"),
+    ]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("mode", choices=["routing", "matrix", "failcases", "allowlist", "canary"])
+    ap.add_argument("mode", choices=["routing", "matrix", "failcases", "allowlist", "canary", "cloudstream"])
     ap.add_argument("--reason", choices=["detector", "language"])
     ap.add_argument("--keys", default=DEFAULT_KEYS)
     ap.add_argument("--url", default=DEFAULT_URL)
@@ -194,6 +242,8 @@ def main():
         cases = cases_fail(a.reason)
     elif a.mode == "allowlist":
         cases = cases_allowlist()
+    elif a.mode == "cloudstream":
+        cases = cases_cloudstream()
     else:
         marker = "f3canary-" + secrets.token_hex(8)
         cases = cases_canary(marker)

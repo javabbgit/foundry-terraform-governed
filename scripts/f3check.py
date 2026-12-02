@@ -17,6 +17,8 @@ a command the human runs; the F3 manual lists every command. Modes:
     allowlist   scripts/f3probe.py allowlist | ... allowlist
     canary      jq -n '{probe:..., db_hits:..., log_hits:..., dump_bytes:..., log_lines:...}' | ... canary
     litellm     gh api /repos/BerriAI/litellm/security-advisories --paginate | ... litellm
+    advisorydb  docker exec ... psql ... (counts only, manual 11.7 B) | ... advisorydb
+    cloudstream jq -n --argjson probe ... --argjson audit ... '{probe:$probe, audit:$audit}' | ... cloudstream
 
 Output is Markdown: assertions, counts and PASS / FAIL only. It never prints IDs,
 IP addresses or key material. Exit code 1 on any FAIL.
@@ -492,7 +494,8 @@ def mode_gw():
     rep.add(alias_findings(parse_model_list(_gw_read("litellm/config.yaml", gw))))
     rep.add(policy_findings(gw))
     rep.add(org_findings(_gw_read("governance/org.toml", gw)))
-    rep.add(advisory_precondition_findings(_gw_read("litellm/config.yaml", gw), _gw_read("governance/org.toml", gw)))
+    rep.add(advisory_precondition_findings(_gw_read("litellm/config.yaml", gw), _gw_read("governance/org.toml", gw),
+                                           _gw_read("docker-compose.yml", gw)))
     rep.add(compose_findings(_gw_read("docker-compose.yml", gw), _gw_read("litellm/entrypoint.sh", gw)))
     rep.add(gw_permission_findings(_gw_read(".claude/settings.json", gw), _gw_read("scripts/copilot.sh", gw)))
     readme = _gw_read("README.md", gw)
@@ -699,7 +702,8 @@ def _mode(title, fn):
 LITELLM_PINNED = "1.106.12"   # F3 execution: raised from 1.106.2 for GHSA-2rwg-2wh4-7c4f and GHSA-4xm2-x5g5-wc8q
 
 # Advisories that still list the pinned version but whose preconditions this gateway does not meet.
-# gw mode asserts the preconditions that can be read from the repository (ADVISORY_PRECONDITIONS).
+# gw mode asserts the preconditions that can be read from the repository (advisory_precondition_findings);
+# advisorydb asserts the ones held in the LiteLLM database.
 ADVISORY_NOT_APPLICABLE = {
     "GHSA-w5h5-479w-p5hx": "JWT / SSO email fallback; the gateway has no JWT or SSO sign-in",
     "GHSA-2364-6whj-g7vx": "needs an internal_user account; the gateway has a proxy admin and team virtual keys only",
@@ -771,9 +775,15 @@ def advisory_findings(items, version=LITELLM_PINNED, not_applicable=None):
     return res
 
 
-def advisory_precondition_findings(config_text, org_text):
-    """The repository-readable preconditions behind ADVISORY_NOT_APPLICABLE."""
-    return [
+def _service_block(compose_text, name):
+    m = re.search(r"(?ms)^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^[A-Za-z]|\Z)" % re.escape(name), compose_text or "")
+    return m.group(1) if m else ""
+
+
+def advisory_precondition_findings(config_text, org_text, compose_text=None):
+    """The repository-readable preconditions behind ADVISORY_NOT_APPLICABLE. The database-held ones
+    (user roles, saved router_settings) are asserted by the advisorydb mode (review-r6 R6-3)."""
+    res = [
         ("advisory preconditions: no JWT or SSO sign-in in config.yaml (GHSA-w5h5)",
          not re.search(r"(?i)jwt|\bsso", config_text), ""),
         ("advisory preconditions: no team or key router_settings / fallbacks in org.toml (GHSA-wpm4)",
@@ -781,6 +791,74 @@ def advisory_precondition_findings(config_text, org_text):
         ("advisory preconditions: org.toml defines no user accounts or roles (GHSA-2364, GHSA-fjxr)",
          not re.search(r"(?i)\[\[\s*user|user_role|internal_user", org_text), ""),
     ]
+    if compose_text is not None:
+        block = _service_block(compose_text, "litellm")
+        res.append(("advisory preconditions: the litellm service sets no JWT / SSO / OAuth variable and loads no env_file "
+                    "(GHSA-w5h5)", bool(block) and not re.search(r"(?i)jwt|sso|oauth|client_id|client_secret|env_file", block),
+                    "" if block else "litellm service not found in docker-compose.yml"))
+    return res
+
+
+# The database-held preconditions (review-r6 R6-3). The human pipes one psql query (counts only) into
+# `f3check.py advisorydb`; the manual gives the command.
+NON_ADMIN_ROLES = ("internal_user", "internal_user_viewer")
+
+
+def advisorydb_findings(d):
+    roles = d.get("users_by_role")
+    known = isinstance(roles, dict)
+    roles = roles if known else {}
+    bad = {r: n for r, n in roles.items() if r in NON_ADMIN_ROLES and n}
+    other = {r: n for r, n in roles.items() if r not in NON_ADMIN_ROLES + ("proxy_admin", "(none)")}
+    nums = ("sso_users", "teams_router_settings", "keys_router_settings", "teams_metadata_fallbacks", "keys_metadata_fallbacks")
+    have = all(isinstance(d.get(k), int) for k in nums)
+    res = [
+        ("database query returned all counts", known and have, ", ".join(k for k in nums if not isinstance(d.get(k), int))),
+        ("no internal_user / internal_user_viewer accounts in the user table (GHSA-2364, GHSA-fjxr)", known and not bad,
+         ", ".join("%s=%s" % kv for kv in sorted(roles.items()))),
+        ("no SSO-linked users (GHSA-w5h5)", d.get("sso_users") == 0, str(d.get("sso_users"))),
+        ("no saved router_settings on teams or keys (GHSA-wpm4)",
+         d.get("teams_router_settings") == 0 and d.get("keys_router_settings") == 0,
+         "teams %s, keys %s" % (d.get("teams_router_settings"), d.get("keys_router_settings"))),
+        ("no fallbacks in team or key metadata (GHSA-wpm4)",
+         d.get("teams_metadata_fallbacks") == 0 and d.get("keys_metadata_fallbacks") == 0,
+         "teams %s, keys %s" % (d.get("teams_metadata_fallbacks"), d.get("keys_metadata_fallbacks"))),
+    ]
+    if other:
+        res.append(("information: other user roles present (not a precondition of the five advisories)", True,
+                    ", ".join("%s=%s" % kv for kv in sorted(other.items()))))
+    return res
+
+
+# The Anthropic path on the upgraded LiteLLM (review-r6 R6-2): one plain and one streamed R5 request
+# through chat-cloud with the marketing key, plus the audit rows for that key.
+CLOUD, CLOUD_KEY = "chat-cloud", "mkt-copywriter"
+
+
+def cloudstream_findings(d):
+    calls, audit = _calls(d.get("probe")), _audit(d.get("audit"))
+    res = []
+    for case, streamed in (("cloud-redact-plain", False), ("cloud-redact-stream", True)):
+        c = calls.get(case) or {}
+        row = _row(c, audit)
+        res.append(("%s: 200, redact R5 on chat-cloud" % case,
+                    c.get("status") == 200 and c.get("x-governance-action") == "redact" and c.get("x-governance-rule") == "R5"
+                    and c.get("x-litellm-model-group") == CLOUD,
+                    "%s %s %s %s" % (c.get("status"), c.get("x-governance-action"), c.get("x-governance-rule"),
+                                     c.get("x-litellm-model-group"))))
+        res.append(("%s: answer has the name restored and no placeholder left" % case,
+                    bool(c.get("content_nonempty")) and c.get("name_restored") is True and c.get("placeholder_left") is False
+                    and (not streamed or (c.get("stream_chunks") or 0) > 0),
+                    "restored %s, placeholder %s, chunks %s" % (c.get("name_restored"), c.get("placeholder_left"),
+                                                                c.get("stream_chunks"))))
+        res.append(("%s: audit row redact R5, redacted > 0, served by chat-cloud, F3 policy%s" %
+                    (case, ", stream = true" if streamed else ""),
+                    row.get("action") == "redact" and row.get("rule") == "R5" and (row.get("redacted") or 0) > 0
+                    and row.get("served_model") == CLOUD and row.get("outcome") == "success"
+                    and row.get("policy_version") == POLICY_VERSION and (not streamed or row.get("stream") is True),
+                    "%s %s redacted=%s served=%s stream=%s" % (row.get("action"), row.get("rule"), row.get("redacted"),
+                                                              row.get("served_model"), row.get("stream"))))
+    return res
 
 
 # ------------------------------------------------------------- selftest mode
@@ -966,6 +1044,33 @@ router_settings:
               and _fails(advisory_precondition_findings("", "[[team]]\nrouter_settings = {fallbacks = []}\n"), "router_settings")
               and _fails(advisory_precondition_findings("", "[[user]]\nuser_role = \"internal_user\"\n"), "user accounts"))
 
+    good_compose = "services:\n  litellm:\n    environment:\n      STORE_MODEL_IN_DB: \"False\"\n  postgres:\n    image: x\n"
+    rep.check("advisory preconditions pass on a compose file without SSO variables",
+              _all_pass(advisory_precondition_findings("", "", good_compose)))
+    rep.check("advisory reverse test: an OAuth client ID in the litellm service environment -> FAIL",
+              _fails(advisory_precondition_findings("", "", good_compose.replace("STORE_MODEL_IN_DB", "GOOGLE_CLIENT_ID")),
+                     "OAuth"))
+    gdb = {"users_by_role": {"proxy_admin": 2}, "sso_users": 0, "teams_router_settings": 0, "keys_router_settings": 0,
+           "teams_metadata_fallbacks": 0, "keys_metadata_fallbacks": 0}
+    rep.check("advisorydb checks pass on a proxy-admin-only database", _all_pass(advisorydb_findings(gdb)))
+    rep.check("advisorydb reverse test: an internal_user account / saved router_settings / missing count -> FAIL",
+              _fails(advisorydb_findings(dict(gdb, users_by_role={"proxy_admin": 1, "internal_user": 1})), "internal_user")
+              and _fails(advisorydb_findings(dict(gdb, keys_router_settings=1)), "router_settings")
+              and _fails(advisorydb_findings({k: v for k, v in gdb.items() if k != "sso_users"}), "all counts"))
+    ok_c = {"status": 200, "x-governance-action": "redact", "x-governance-rule": "R5", "x-litellm-model-group": "chat-cloud",
+            "content_nonempty": True, "name_restored": True, "placeholder_left": False}
+    cs = {"probe": {"calls": [dict(ok_c, case="cloud-redact-plain", **{"x-litellm-call-id": "p"}),
+                              dict(ok_c, case="cloud-redact-stream", stream_chunks=12, **{"x-litellm-call-id": "s"})]},
+          "audit": [{"call_id": "p", "action": "redact", "rule": "R5", "redacted": 1, "served_model": "chat-cloud",
+                     "outcome": "success", "policy_version": POLICY_VERSION, "stream": False},
+                    {"call_id": "s", "action": "redact", "rule": "R5", "redacted": 1, "served_model": "chat-cloud",
+                     "outcome": "success", "policy_version": POLICY_VERSION, "stream": True}]}
+    rep.check("cloudstream checks pass on a synthetic run", _all_pass(cloudstream_findings(cs)))
+    bad = json.loads(json.dumps(cs))
+    bad["probe"]["calls"][1]["placeholder_left"] = True
+    rep.check("cloudstream reverse test: a placeholder left in the streamed answer -> FAIL",
+              _fails(cloudstream_findings(bad), "cloud-redact-stream: answer"))
+
     cprobe = {"marker": "f3canary-0123456789abcdef", "calls": [{"status": 200}] * 3}
     good = {"probe": cprobe, "db_hits": 0, "log_hits": 0, "dump_bytes": 4096, "log_lines": 100}
     rep.check("canary checks pass on a synthetic run", _all_pass(canary_findings(good)))
@@ -982,6 +1087,8 @@ MODES = {
     "allowlist": _mode("team allow-lists", allowlist_findings),
     "canary": _mode("no prompt storage (canary)", canary_findings),
     "litellm": _mode("LiteLLM %s against published advisories" % LITELLM_PINNED, advisory_findings),
+    "advisorydb": _mode("advisory preconditions held in the LiteLLM database (counts only)", advisorydb_findings),
+    "cloudstream": _mode("chat-cloud redaction, plain and streamed, on LiteLLM %s" % LITELLM_PINNED, cloudstream_findings),
 }
 
 if __name__ == "__main__":
