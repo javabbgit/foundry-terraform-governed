@@ -39,6 +39,7 @@ Demo Mortgage Co. (fictional). All data is synthetic.
    files (`-F`, `--file`, `-t`, `--template`, `--output`, `--pathspec-from-file`),
    in full, abbreviated or combined form.
 5. Never run `scripts/sync-foundry-key.sh`. Never run `sudo` or `apt`.
+- Never run `scripts/f3probe.py`: it reads the gateway's virtual keys; only a human runs it.
 6. Never edit `governance/policy.toml` in the gateway repo.
 7. Write files with the edit tool, not with heredocs or shell redirection.
 8. Follow the prompt's order for edits and commits exactly. Do not commit before

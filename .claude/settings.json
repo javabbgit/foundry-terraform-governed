@@ -27,7 +27,9 @@
       "Bash(az cognitiveservices usage list *)",
       "Bash(az cognitiveservices model list *)",
       "Bash(python3 scripts/f2check.py static)",
-      "Bash(python3 scripts/f2check.py selftest)"
+      "Bash(python3 scripts/f2check.py selftest)",
+      "Bash(python3 scripts/f3check.py static)",
+      "Bash(python3 scripts/f3check.py selftest)"
     ],
     "deny": [
       "Bash(terraform *apply*)",
@@ -123,7 +125,8 @@
       "Edit(**/.env)",
       "Edit(**/.claude/**)",
       "Edit(scripts/copilot.sh)",
-      "Bash(az * backup*)"
+      "Bash(az * backup*)",
+      "Bash(*f3probe.py*)"
     ]
   },
   "sandbox": {

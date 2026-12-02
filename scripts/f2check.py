@@ -297,8 +297,16 @@ def hcl_findings(tf):
 
 # ------------------------------------------------------------ key script lint
 
+GW_CONTAINER = "llm-gateway-governance-litellm-1"
+GW_SECRET_LINE = r'^\s*gw_secret="\$GW/\.secrets/foundry_api_key"\s*$'
+OTHER_GATEWAY_SECRETS = ("anthropic_api_key", "litellm_master_key", "litellm_salt_key", "postgres_password", "p3-keys")
+
+
 def lint_sync(text):
-    """Problems in sync-foundry-key.sh (empty list = clean)."""
+    """Problems in sync-foundry-key.sh (empty list = clean).
+
+    Follows the current script (F3: it also writes the gateway's Compose secret in
+    place and restarts the gateway container). f3check adds the F3 structure checks."""
     problems = []
     # Whole-line comments, and trailing comments written as "<space># <text>".
     code = [re.sub(r"\s+#\s.*$", "", l) for l in text.splitlines()
@@ -319,17 +327,24 @@ def lint_sync(text):
         r"""^\s*if printf '%s' "\$FOUNDRY_KEY" \| az keyvault secret set """,
         r'^\s*if \[\[ "\$\(az ' + re.escape(KF_3) + r' .*--query value -o tsv\)" == "\$FOUNDRY_KEY" \]\]; then\s*$',
         r"""^\s*resp="\$\(printf 'header = "api-key: %s"\\n' "\$FOUNDRY_KEY" \| curl """,
+        # F3: Bearer check on the v1 surface, the gateway write (in place) and its read-back.
+        r"""^\s*resp="\$\(printf 'header = "Authorization: Bearer %s"\\n' "\$FOUNDRY_KEY" \| curl """,
+        r"""^\s*printf '%s' "\$FOUNDRY_KEY" > "\$gw_secret"\s*$""",
+        r'^\s*if \[\[ "\$\(< "\$gw_secret"\)" == "\$FOUNDRY_KEY" \]\]; then\s*$',
     ]
     for line in code:
         if "FOUNDRY_KEY" in line and not any(re.search(p, line) for p in allowed):
             problems.append("key used outside the allowed forms: " + line.strip()[:60])
     for line in code:
         for m in re.finditer(r"\d?>{1,2}\s*([\"']?)(&?[^\s;|)\"']+)\1", line):
-            if m.group(2) not in ("/dev/null", "&2", "&1"):
-                problems.append("writes to a file: " + m.group(0))
-        if re.search(r"\bcurl\b[^|]*\s(-o|-O|--output|--remote-name)\b", line):
+            if m.group(2) in ("/dev/null", "&2", "&1"):
+                continue
+            if m.group(2) == "$gw_secret" and re.search(allowed[9], line):
+                continue
+            problems.append("writes to a file: " + m.group(0))
+        if re.search(r"\bcurl\b[^|]*\s(-o|-O|--output|--remote-name)\b(?!\s+/dev/null\b)", line):
             problems.append("curl writes its body to a file")
-        if re.search(r"(^|[\s;|&(])(cp|dd|install|mktemp|mkfifo)(\s|$|\))", line):
+        if re.search(r"(^|[\s;|&(])(cp|dd|install|mktemp|mkfifo|mv|ln)(\s|$|\))", line):
             problems.append("file-writing command: " + line.strip()[:60])
         if re.match(r"^\s*set\s*$", line) or re.search(r"\b(declare|typeset|export|readonly)\s+-p\b|\bprintenv\b|^\s*env\s*$", line):
             problems.append("dumps shell variables (key included)")
@@ -340,8 +355,28 @@ def lint_sync(text):
     for m in re.finditer(r"--file\s+(\S+)", joined):
         if m.group(1) != "/dev/stdin":
             problems.append("--file other than /dev/stdin")
-    if re.search(r"\.secrets|docker", joined):
-        problems.append("touches the gateway (F3 scope)")
+    # F3: the gateway may be touched only through its Foundry secret file and one restart.
+    writes = [l for l in code if re.search(allowed[9], l)]
+    if len(writes) > 1:
+        problems.append("more than one write of the key to the gateway file")
+    for line in code:
+        if ".secrets" in line:
+            if any(n in line for n in OTHER_GATEWAY_SECRETS) or "foundry_api_key" not in line:
+                problems.append("touches a gateway secret other than foundry_api_key: " + line.strip()[:60])
+            elif re.search(r"\.secrets/foundry_api_key", line) and not (
+                    re.search(GW_SECRET_LINE, line) or "check-ignore -q .secrets/foundry_api_key" in line
+                    or re.match(r'^\s*\[\[ -f "\$gw_secret"', line)):
+                problems.append("names the gateway secret outside the allowed lines: " + line.strip()[:60])
+        if re.match(r"^\s*for tool in ", line):
+            continue
+        for m in re.finditer(r"\bdocker\s+(\S+)", line):
+            if m.group(1) not in ("restart", "ps"):
+                problems.append("docker command other than restart / ps: docker " + m.group(1))
+        if re.search(r"\bdocker\s+restart\b", line) and not re.match(r'^\s*docker restart "\$GW_CONTAINER" >/dev/null\s*$', line):
+            problems.append("restart must be exactly: docker restart \"$GW_CONTAINER\" >/dev/null")
+    if re.search(r'^\s*GW_CONTAINER=', joined, re.M) and not re.search(
+            r'^\s*GW_CONTAINER="%s"\s*$' % re.escape(GW_CONTAINER), joined, re.M):
+        problems.append("GW_CONTAINER is not %s" % GW_CONTAINER)
     return problems
 
 
@@ -897,7 +932,7 @@ def mode_selftest():
     for label, extra in [("echo of the key", 'echo "$FOUNDRY_KEY"'),
                          ("key on a command line", 'az keyvault secret set --vault-name v -n s --value "$FOUNDRY_KEY"'),
                          ("write to a file", "printf x > /tmp/k"), ("xtrace", "set -x"),
-                         ("gateway write (F3 scope)", "install -m 600 /dev/null .secrets/foundry_api_key"),
+                         ("gateway file replaced by install", "install -m 600 /dev/null .secrets/foundry_api_key"),
                          ("redirect to a double-quoted path", 'printf x > "/tmp/k"'),
                          ("redirect to a single-quoted path", "printf x > '/tmp/k'"),
                          ("key fetched straight into a file",

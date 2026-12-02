@@ -1,0 +1,3 @@
+- azurerm: latest 5.x on the registry is 5.15.0; the lock stays at ~> 5.15.0 (no upgrade in F3).
+- LiteLLM: v1.106.12, pinned by digest 416f6246a4be; raised from v1.106.2 in F3 for GHSA-2rwg-2wh4-7c4f and GHSA-4xm2-x5g5-wc8q; running image verified against the digest. Advisory check: docs/f3_litellm.md.
+- Model lifecycle (gpt-5-mini 2025-08-07, text-embedding-3-small v1): PASS, see docs/f3_models.md.

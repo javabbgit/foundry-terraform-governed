@@ -54,6 +54,8 @@ DENY=(
   'shell(sh)'
   'shell(scripts/sync-foundry-key.sh)'
   'shell(./scripts/sync-foundry-key.sh)'
+  'shell(scripts/f3probe.py)'
+  'shell(./scripts/f3probe.py)'
   'shell(docker)'
   'shell(cat)'
   'shell(head)'
