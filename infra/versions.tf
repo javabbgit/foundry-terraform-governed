@@ -5,7 +5,7 @@ terraform {
     azurerm = {
       source = "hashicorp/azurerm"
       # Pinned to the newest 5.x minor at F1 time; .terraform.lock.hcl records the exact build.
-      version = "~> 5.15.0"
+      version = "~> 5.16.0"
     }
   }
 }
