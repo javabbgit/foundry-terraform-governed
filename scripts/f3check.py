@@ -825,9 +825,12 @@ def guard_findings(gw):
         hook = _gw_read("litellm/governance.py", gw)
     except OSError:
         hook = ""
-    i_guard, i_policy = hook.find(GUARD_CALL), hook.find("        if POLICY is None:\n")
-    hook_ok = "\nimport request_guard" in hook and hook.count(GUARD_CALL) == 1 and 0 <= i_guard < i_policy \
-        and "status_code=403" in hook[i_guard:i_policy]
+    start = hook.find("    async def async_pre_call_hook(")
+    ends = [i for i in (hook.find("\n    def ", start + 1), hook.find("\n    async def ", start + 1)) if i > 0]
+    body = "" if start < 0 else hook[start:min(ends)] if ends else hook[start:]
+    i_guard, i_policy = body.find("\n" + GUARD_CALL), body.find("\n        if POLICY is None:\n")
+    hook_ok = "\nimport request_guard" in hook and hook.count("\n" + GUARD_CALL) == hook.count(GUARD_CALL) == 1 \
+        and 0 <= i_guard < i_policy and "status_code=403" in body[i_guard:i_policy]   # whole lines, 8 spaces
     return [
         ("request guard refuses the 5 managed-agents call types (GHSA-mr5r)", len(refused) == 5, "%d of 5" % len(refused)),
         ("request guard refuses api_base / base_url in the body and in litellm_params_template", len(dest) == 2,
@@ -1132,7 +1135,9 @@ router_settings:
                 "    for s in (d, t):\n"
                 "        if isinstance(s, dict) and (s.get(\"api_base\") or s.get(\"base_url\")):\n"
                 "            return \"destination\"\n    return None\n")
-        hook = ("import pii_redact\nimport request_guard\n" + GUARD_CALL
+        hook = ("import pii_redact\nimport request_guard\n\nclass P:\n    def __init__(self):\n"
+                "        if POLICY is None:\n            pass\n\n"
+                "    async def async_pre_call_hook(self, u, c, data, call_type):\n" + GUARD_CALL
                 + "        if refused:\n            raise HTTPException(status_code=403)\n\n        if POLICY is None:\n")
 
         def guard(rg_text, hook_text):
@@ -1144,11 +1149,19 @@ router_settings:
         rep.check("litellm mode reverse test: GHSA-mr5r applies and the gateway has no guard -> FAIL",
                   _all_pass(litellm_findings(mr5r, gw=tmp))
                   and _fails(litellm_findings(mr5r, gw=os.path.join(tmp, "missing")), "request guard loads"))
-        late = hook.replace(GUARD_CALL, "").replace("        if POLICY is None:\n", "        if POLICY is None:\n" + GUARD_CALL)
+        pre, sep, post = hook.replace(GUARD_CALL, "").rpartition("        if POLICY is None:\n")
+        late = pre + sep + GUARD_CALL + post   # after the hook's own policy check only
         rep.check("guard reverse test: agents let through / guard asked after the policy check / guard missing -> FAIL",
                   _fails(guard(good.replace('\"agent\" in', '\"nothing\" in'), hook), "5 managed-agents")
                   and _fails(guard(good, late), "asks the guard first")
                   and _fails(guard("raise ImportError\n", hook), "loads"))
+        rep.check("guard reverse test: guard only after the hook's own policy check, or only in __init__ -> FAIL "
+                  "(__init__ checks POLICY earlier in the file)",
+                  _fails(guard(good, hook.replace(GUARD_CALL, "", 1) + GUARD_CALL + "        status_code=403\n"),
+                         "asks the guard first")
+                  and _fails(guard(good, hook.replace(GUARD_CALL, "", 1).replace(
+                      "    def __init__(self):\n", "    def __init__(self):\n" + GUARD_CALL + "        status_code=403\n", 1)),
+                      "asks the guard first"))
     rep.check("advisory reverse test: JWT setting in config.yaml / fallbacks in org.toml / a user role -> FAIL",
               _fails(advisory_precondition_findings("general_settings:\n  enable_jwt_auth: true\n", ""), "JWT")
               and _fails(advisory_precondition_findings("", "[[team]]\nrouter_settings = {fallbacks = []}\n"), "router_settings")
