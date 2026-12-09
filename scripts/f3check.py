@@ -52,6 +52,7 @@ EMBED_DIMS = f2.EMBED_DIMS
 GW_ALLOWED_CHANGES = {
     "litellm/config.yaml", "governance/policy.toml", "governance/org.toml", "docker-compose.yml",
     "litellm/entrypoint.sh", ".claude/settings.json", "scripts/copilot.sh", "AGENTS.md", ".gitignore", "README.md",
+    "litellm/governance.py", "litellm/request_guard.py", "tests/test_request_guard.py",   # F4-D12 (GHSA-mr5r)
 }
 
 F3_FILES = ["scripts/f3check.py", "scripts/f3probe.py", "scripts/sync-foundry-key.sh"]
@@ -506,6 +507,7 @@ def mode_gw():
     rep.add(org_findings(_gw_read("governance/org.toml", gw)))
     rep.add(advisory_precondition_findings(_gw_read("litellm/config.yaml", gw), _gw_read("governance/org.toml", gw),
                                            _gw_read("docker-compose.yml", gw)))
+    rep.add(guard_findings(gw))
     rep.add(compose_findings(_gw_read("docker-compose.yml", gw), _gw_read("litellm/entrypoint.sh", gw)))
     rep.add(gw_permission_findings(_gw_read(".claude/settings.json", gw), _gw_read("scripts/copilot.sh", gw)))
     readme = _gw_read("README.md", gw)
@@ -724,6 +726,15 @@ ADVISORY_NOT_APPLICABLE = {
 }
 
 
+# Advisories that do apply to the pinned version and that the gateway itself mitigates (F4-D12: no fix on the
+# 1.106 line). gw mode asserts the guard is in the gateway repository and behaves (guard_findings); the F4
+# manual's live probe records the refusal through the running gateway (docs/f4_guard.md).
+ADVISORY_MITIGATED = {
+    "GHSA-mr5r-2ffj-28wp": "SSRF through the Gemini managed-agents routes; the gateway's governance hook refuses "
+                           "those call types and any request carrying api_base / base_url (request_guard.py)",
+}
+
+
 def _ver(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
 
@@ -752,10 +763,11 @@ def _same_line_patch(version, patched):
     return False
 
 
-def advisory_findings(items, version=LITELLM_PINNED, not_applicable=None):
+def advisory_findings(items, version=LITELLM_PINNED, not_applicable=None, mitigated=None):
     """Branch-aware: an advisory is fixed for the pinned version when a patch on the same major.minor line
     is at or below it, even if other branches' ranges (e.g. '< 1.108.6') still list the version."""
     na = ADVISORY_NOT_APPLICABLE if not_applicable is None else not_applicable
+    mi = ADVISORY_MITIGATED if mitigated is None else mitigated
     covering, seen = {}, 0
     for a in items or []:
         if a.get("state", "published") != "published":
@@ -772,7 +784,7 @@ def advisory_findings(items, version=LITELLM_PINNED, not_applicable=None):
                 ranges.append(vul.get("vulnerable_version_range"))
         if ranges and not fixed:
             covering[a.get("ghsa_id")] = "%s %s %s" % (a.get("ghsa_id"), a.get("severity"), " | ".join(ranges))
-    open_ = [d for g, d in covering.items() if g not in na]
+    open_ = [d for g, d in covering.items() if g not in na and g not in mi]
     known = ["%s (%s)" % (g, na[g]) for g in covering if g in na]
     res = [
         ("advisory list read (%d package entries)" % seen, seen > 0, ""),
@@ -782,6 +794,55 @@ def advisory_findings(items, version=LITELLM_PINNED, not_applicable=None):
     if known:
         res.append(("known, not applicable to this gateway: %d advisory(ies) still list %s" % (len(known), version),
                     True, "; ".join(known)))
+    guarded = ["%s (%s)" % (g, mi[g]) for g in covering if g in mi]
+    if guarded:
+        res.append(("known, applies to %s and mitigated in the gateway: %d advisory(ies)" % (version, len(guarded)),
+                    True, "; ".join(guarded)))
+    return res
+
+
+GUARD_CALL = '        refused = request_guard.refusal(call_type, data)\n'
+GUARD_AGENT_CALLS = ("acreate_agent", "alist_agents", "aget_agent", "adelete_agent", "alist_agent_versions")
+
+
+def guard_findings(gw):
+    """ADVISORY_MITIGATED: the gateway's own request_guard refuses the managed-agents calls and a caller-chosen
+    destination, passes ordinary calls, and the governance hook asks it first and answers 403 (F4-D12)."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("f4_request_guard", os.path.join(gw, "litellm", "request_guard.py"))
+        rg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rg)
+    except Exception as e:  # noqa: BLE001
+        return [("gateway request guard loads (GHSA-mr5r)", False, type(e).__name__)]
+    target = "http://127.0.0.1:9"
+    refused = [c for c in GUARD_AGENT_CALLS if rg.refusal(c, {"litellm_params_template": {"api_key": "x"}})]
+    dest = [k for k in ("api_base", "base_url") if rg.refusal("acompletion", {"model": LOCAL, k: target})
+            and rg.refusal("acompletion", {"model": LOCAL, "litellm_params_template": {k: target}})]
+    normal = [c for c in ("acompletion", "aembedding")
+              if rg.refusal(c, {"model": CHAT, "messages": [{"role": "user", "content": "hi"}], "input": "x"})]
+    try:
+        hook = _gw_read("litellm/governance.py", gw)
+    except OSError:
+        hook = ""
+    i_guard, i_policy = hook.find(GUARD_CALL), hook.find("        if POLICY is None:\n")
+    hook_ok = "\nimport request_guard" in hook and hook.count(GUARD_CALL) == 1 and 0 <= i_guard < i_policy \
+        and "status_code=403" in hook[i_guard:i_policy]
+    return [
+        ("request guard refuses the 5 managed-agents call types (GHSA-mr5r)", len(refused) == 5, "%d of 5" % len(refused)),
+        ("request guard refuses api_base / base_url in the body and in litellm_params_template", len(dest) == 2,
+         ", ".join(dest)),
+        ("request guard passes ordinary chat and embedding calls", not normal, ", ".join(normal)),
+        ("governance hook asks the guard first and answers 403, before the policy check", hook_ok, ""),
+    ]
+
+
+def litellm_findings(items, gw=None):
+    """litellm mode: the advisory rows, plus guard_findings on the gateway whenever an advisory counts as
+    mitigated there, so this mode cannot pass on a gateway without the guard (F4-D12)."""
+    res = advisory_findings(items)
+    if any("mitigated in the gateway" in name for name, _, _ in res):
+        res += guard_findings(gw or GW_DIR)
     return res
 
 
@@ -1054,6 +1115,40 @@ router_settings:
               _all_pass(f) and any("known, not applicable" in n for n, _, _ in f))
     rep.check("advisory reverse test: the same advisory without a not-applicable entry -> FAIL",
               _fails(advisory_findings(adv, not_applicable={}), "no applicable"))
+    f = advisory_findings(adv, not_applicable={}, mitigated={"GHSA-na": "test mitigation"})
+    rep.check("advisory listed as mitigated -> PASS with a 'mitigated in the gateway' row",
+              _all_pass(f) and any("mitigated in the gateway" in n for n, _, _ in f))
+    mr5r = [dict(adv[-1], ghsa_id="GHSA-mr5r-2ffj-28wp")]
+    rep.check("advisory reverse test: GHSA-mr5r-2ffj-28wp without its mitigation entry -> FAIL",
+              _fails(advisory_findings(mr5r, not_applicable={}, mitigated={}), "no applicable")
+              and _all_pass(advisory_findings(mr5r, not_applicable={})))
+    rep.check("GHSA-mr5r-2ffj-28wp is listed as mitigated, not as not applicable",
+              "GHSA-mr5r-2ffj-28wp" in ADVISORY_MITIGATED and "GHSA-mr5r-2ffj-28wp" not in ADVISORY_NOT_APPLICABLE)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "litellm"))
+        good = ("def refusal(c, d):\n    if \"agent\" in str(c):\n        return \"agent\"\n"
+                "    t = d.get(\"litellm_params_template\") if isinstance(d, dict) else None\n"
+                "    for s in (d, t):\n"
+                "        if isinstance(s, dict) and (s.get(\"api_base\") or s.get(\"base_url\")):\n"
+                "            return \"destination\"\n    return None\n")
+        hook = ("import pii_redact\nimport request_guard\n" + GUARD_CALL
+                + "        if refused:\n            raise HTTPException(status_code=403)\n\n        if POLICY is None:\n")
+
+        def guard(rg_text, hook_text):
+            for name, text in (("request_guard.py", rg_text), ("governance.py", hook_text)):
+                with open(os.path.join(tmp, "litellm", name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            return guard_findings(tmp)
+        rep.check("guard checks pass on a synthetic guard and hook", _all_pass(guard(good, hook)))
+        rep.check("litellm mode reverse test: GHSA-mr5r applies and the gateway has no guard -> FAIL",
+                  _all_pass(litellm_findings(mr5r, gw=tmp))
+                  and _fails(litellm_findings(mr5r, gw=os.path.join(tmp, "missing")), "request guard loads"))
+        late = hook.replace(GUARD_CALL, "").replace("        if POLICY is None:\n", "        if POLICY is None:\n" + GUARD_CALL)
+        rep.check("guard reverse test: agents let through / guard asked after the policy check / guard missing -> FAIL",
+                  _fails(guard(good.replace('\"agent\" in', '\"nothing\" in'), hook), "5 managed-agents")
+                  and _fails(guard(good, late), "asks the guard first")
+                  and _fails(guard("raise ImportError\n", hook), "loads"))
     rep.check("advisory reverse test: JWT setting in config.yaml / fallbacks in org.toml / a user role -> FAIL",
               _fails(advisory_precondition_findings("general_settings:\n  enable_jwt_auth: true\n", ""), "JWT")
               and _fails(advisory_precondition_findings("", "[[team]]\nrouter_settings = {fallbacks = []}\n"), "router_settings")
@@ -1101,7 +1196,7 @@ MODES = {
     "failcases": _mode("detector failure and non-English (D6, D5)", failcases_findings),
     "allowlist": _mode("team allow-lists", allowlist_findings),
     "canary": _mode("no prompt storage (canary)", canary_findings),
-    "litellm": _mode("LiteLLM %s against published advisories" % LITELLM_PINNED, advisory_findings),
+    "litellm": _mode("LiteLLM %s against published advisories" % LITELLM_PINNED, litellm_findings),
     "advisorydb": _mode("advisory preconditions held in the LiteLLM database (counts only)", advisorydb_findings),
     "cloudstream": _mode("chat-cloud redaction, plain and streamed, on LiteLLM %s" % LITELLM_PINNED, cloudstream_findings),
 }
