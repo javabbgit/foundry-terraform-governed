@@ -43,9 +43,10 @@ WORKSPACE = "log-" + f1.PROJECT
 SECRET_NAME = "foundry-api-key"
 KV_ROLE = "Key Vault Secrets Officer"
 DEPLOYMENTS = {  # label: (model, version, sku, capacity)
-    "chat": ("gpt-5-mini", "2025-08-07", "GlobalStandard", 50),
+    "chat": ("gpt-oss-120b", "4", "GlobalStandard", 50),
     "embed": ("text-embedding-3-small", "1", "Standard", 20),
 }
+FORMATS = {"chat": "OpenAI-OSS", "embed": "OpenAI"}  # model.format per deployment (ADR-005)
 EMBED_DIMS = 1536
 COST_LIMIT = 1.00  # per demo run, billing currency (CAD)
 EXPECTED_PLAN = {
@@ -603,7 +604,7 @@ def plan_findings(plan):
         d, _ = after("azurerm_cognitive_deployment", label)
         m, s = _first(d.get("model")), _first(d.get("sku"))
         ok = d.get("name") == model and m.get("name") == model and m.get("version") == version \
-            and m.get("format") == "OpenAI" and s.get("name") == sku and s.get("capacity") == cap \
+            and m.get("format") == FORMATS[label] and s.get("name") == sku and s.get("capacity") == cap \
             and d.get("version_upgrade_option") == "NoAutoUpgrade"
         res.append(("deployment %s: %s %s, %s x %d, no auto-upgrade" % (label, model, version, sku, cap), ok,
                     "%s / %s / %s / %s" % (m.get("name"), m.get("version"), s.get("name"), s.get("capacity"))))
@@ -681,7 +682,7 @@ def mode_deployments():
         d = by_name.get(model, {})
         p, m, s = d.get("properties") or {}, (d.get("properties") or {}).get("model") or {}, d.get("sku") or {}
         rep.check("%s: model %s %s" % (label, model, version), m.get("name") == model and m.get("version") == version
-                  and m.get("format") == "OpenAI", "%s %s" % (m.get("name"), m.get("version")))
+                  and m.get("format") == FORMATS[label], "%s %s" % (m.get("name"), m.get("version")))
         rep.check("%s: SKU %s, capacity %d (residency claim rests on this)" % (label, sku, cap),
                   s.get("name") == sku and s.get("capacity") == cap, "%s x %s" % (s.get("name"), s.get("capacity")))
         rep.check("%s: provisioned, no auto-upgrade" % label, p.get("provisioningState") == "Succeeded"
@@ -870,7 +871,7 @@ def _good_plan():
     for label, (model, version, sku, cap) in DEPLOYMENTS.items():
         ch.append(rc("azurerm_cognitive_deployment", label, {
             "name": model, "version_upgrade_option": "NoAutoUpgrade",
-            "model": [{"format": "OpenAI", "name": model, "version": version}], "sku": [{"name": sku, "capacity": cap}]}))
+            "model": [{"format": FORMATS[label], "name": model, "version": version}], "sku": [{"name": sku, "capacity": cap}]}))
     ch.append(rc("azurerm_key_vault", "this", {
         "name": "kv-ftg-0a1b2c", "resource_group_name": RG_NAME, "rbac_authorization_enabled": True,
         "purge_protection_enabled": False, "soft_delete_retention_days": 7, "public_network_access_enabled": True,
@@ -969,6 +970,12 @@ def mode_selftest():
     f = plan_findings(bad)
     rep.check("plan reverse test: embedding on GlobalStandard -> FAIL", _fails(f, "deployment embed"))
     rep.check("plan reverse test: vault IP rule not sensitive -> FAIL", _fails(f, "vault IP rule is marked sensitive"))
+    old_family = json.loads(json.dumps(good))
+    for c in old_family["resource_changes"]:
+        if c.get("name") == "chat":
+            c["change"]["after"]["model"][0]["format"] = "OpenAI"
+    rep.check("plan reverse test: chat deployment with format OpenAI -> FAIL",
+              _fails(plan_findings(old_family), "deployment chat"))
 
     acc = {"name": "ais-ftg-0a1b2c", "kind": "AIServices", "location": LOCATION, "tags": dict(EXPECTED_TAGS),
            "properties": {"provisioningState": "Succeeded", "customSubDomainName": "ais-ftg-0a1b2c",
@@ -989,8 +996,8 @@ def mode_selftest():
     rep.check("network reverse test: Cloud Shell gets 401 (firewall open) -> FAIL",
               _fails(network_findings({"hp_foundry": 401, "hp_kv": 0, "remote_foundry": 401, "remote_kv": "ForbiddenByFirewall"}),
                      "Foundry firewall"))
-    ok_smoke = ("account=a kv=k chat=gpt-5-mini embed=text-embedding-3-small\nkey-read=ok length=84\nkv-write=ok\nkv-match=yes\n"
-                "chat http=200 model=gpt-5-mini-2025-08-07 total_tokens=120\n"
+    ok_smoke = ("account=a kv=k chat=gpt-oss-120b embed=text-embedding-3-small\nkey-read=ok length=84\nkv-write=ok\nkv-match=yes\n"
+                "chat http=200 model=gpt-oss-120b total_tokens=120\n"
                 "embed http=200 model=text-embedding-3-small dims=1536\nsync-foundry-key: done\n")
     rep.check("smoke checks pass on a good transcript", _all_pass(smoke_findings(ok_smoke)))
     rep.check("smoke reverse test: a key-like string in the output -> FAIL",

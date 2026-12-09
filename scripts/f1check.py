@@ -41,7 +41,7 @@ EXPECTED_TAGS = {
 # Models must stay deployable well past the planned F4 publication.
 MODEL_CUTOFF = "2027-03-01"
 MODELS = {
-    "gpt-5-mini": "GlobalStandard",
+    "gpt-oss-120b": "GlobalStandard",
     "text-embedding-3-small": "Standard",
 }
 

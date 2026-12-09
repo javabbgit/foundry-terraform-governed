@@ -294,11 +294,18 @@ def parse_model_list(yaml_text):
     return out
 
 
+def _price(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def alias_findings(models):
     res = []
     chat, emb = models.get(CHAT), models.get(EMBED)
     root = "https://%s.openai.azure.com" % ACCOUNT
-    for name, d, model, base_model, jur in ((CHAT, chat, "azure/gpt-5-mini", "azure/gpt-5-mini", "GLOBAL"),
+    for name, d, model, base_model, jur in ((CHAT, chat, "azure/gpt-oss-120b", None, "GLOBAL"),
                                             (EMBED, emb, "azure/text-embedding-3-small", "azure/text-embedding-3-small", "CA")):
         if not d:
             res.append(("alias %s exists" % name, False, "missing"))
@@ -313,8 +320,11 @@ def alias_findings(models):
                     "/openai" not in (lp.get("api_base") or ""), lp.get("api_base", "")))
     if chat:
         lp = chat["litellm_params"]
-        res.append(("chat-foundry drops unsupported sampling params and defaults to minimal reasoning",
-                    lp.get("drop_params") == "true" and lp.get("reasoning_effort") == "minimal", ""))
+        res.append(("chat-foundry drops unsupported sampling params, passes the minimal reasoning default through "
+                    "and carries its own prices",
+                    lp.get("drop_params") == "true" and lp.get("reasoning_effort") == "minimal"
+                    and "reasoning_effort" in lp.get("allowed_openai_params", "")
+                    and _price(lp.get("input_cost_per_token")) > 0 and _price(lp.get("output_cost_per_token")) > 0, ""))
     if emb:
         res.append(("embed-foundry-ca is declared as an embedding model", emb["model_info"].get("mode") == "embedding", ""))
     cloud = [n for n, d in models.items() if "FOUNDRY_API_KEY" in d["litellm_params"].get("api_key", "")]
@@ -911,14 +921,16 @@ def mode_selftest():
     cfg = """model_list:
   - model_name: chat-foundry
     litellm_params:
-      model: azure/gpt-5-mini
+      model: azure/gpt-oss-120b
       api_base: https://%s.openai.azure.com
       api_version: v1
       api_key: os.environ/FOUNDRY_API_KEY
       reasoning_effort: minimal
       drop_params: true
+      allowed_openai_params: ["reasoning_effort"]
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.0000006
     model_info:
-      base_model: azure/gpt-5-mini
       jurisdiction: GLOBAL
   - model_name: embed-foundry-ca
     litellm_params:
@@ -940,6 +952,9 @@ router_settings:
     rep.check("alias reverse test: api_base ending in /openai/v1 -> FAIL", _fails(alias_findings(parse_model_list(bad)), "account root"))
     bad = cfg.replace("jurisdiction: CA", "jurisdiction: GLOBAL")
     rep.check("alias reverse test: embedding labelled GLOBAL -> FAIL", _fails(alias_findings(parse_model_list(bad)), "embed-foundry-ca:"))
+    bad = cfg.replace("      input_cost_per_token: 0.00000015\n", "", 1)
+    rep.check("alias reverse test: chat-foundry without its own input price -> FAIL",
+              _fails(alias_findings(parse_model_list(bad)), "carries its own prices"))
 
     org = '[[team]]\nalias = "%s"\nmodels = ["chat-foundry", "embed-foundry-ca"]\nmax_budget = 1.0\nbudget_duration = "30d"\nrpm_limit = 30\n' % TEAM
     rep.check("org reverse test: allow-list without chat-default -> FAIL", _fails(org_findings(org), "team allow-list"))
@@ -963,8 +978,8 @@ router_settings:
 
     rep.check("egress reverse test: container leaves through another IP -> FAIL",
               _fails(egress_findings({"services_agree": True, "cgnat": False, "same_as_host": False}), "same public IPv4"))
-    ok = ("gw-precheck=ok\naccount=a kv=k chat=gpt-5-mini embed=text-embedding-3-small\ngw-config=ok\nkey-read=ok length=84\n"
-          "kv-write=ok\nkv-match=yes\nchat http=200 model=gpt-5-mini-2025-08-07 total_tokens=120\n"
+    ok = ("gw-precheck=ok\naccount=a kv=k chat=gpt-oss-120b embed=text-embedding-3-small\ngw-config=ok\nkey-read=ok length=84\n"
+          "kv-write=ok\nkv-match=yes\nchat http=200 model=gpt-oss-120b total_tokens=120\n"
           "embed http=200 model=text-embedding-3-small dims=1536\nbearer http=200\ngw-write=ok inode=kept mode=600\n"
           "gw-restart=ok container=%s\ngw-health=healthy\nsync-foundry-key: done\n" % GW_CONTAINER)
     rep.check("smoke checks pass on a good transcript", _all_pass(smoke_findings(ok)))

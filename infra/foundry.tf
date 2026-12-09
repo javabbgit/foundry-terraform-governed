@@ -66,7 +66,7 @@ resource "azurerm_cognitive_deployment" "chat" {
   version_upgrade_option = "NoAutoUpgrade"
 
   model {
-    format  = "OpenAI"
+    format  = var.deployments.chat.model_format
     name    = var.deployments.chat.model_name
     version = var.deployments.chat.model_version
   }

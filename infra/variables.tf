@@ -56,6 +56,7 @@ variable "deployments" {
   type = object({
     chat = object({
       model_name    = string
+      model_format  = string
       model_version = string
       sku_name      = string
       capacity      = number
@@ -69,8 +70,9 @@ variable "deployments" {
   })
   default = {
     chat = {
-      model_name    = "gpt-5-mini"
-      model_version = "2025-08-07"
+      model_name    = "gpt-oss-120b"
+      model_format  = "OpenAI-OSS"
+      model_version = "4"
       sku_name      = "GlobalStandard"
       capacity      = 50
     }
