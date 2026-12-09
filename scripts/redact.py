@@ -11,10 +11,16 @@ Masks (in this order):
   2. GUIDs (subscription, tenant, principal, object IDs).
   3. E-mail addresses.
   4. IPv4 addresses, except 127.0.0.1, 0.0.0.0 and the documentation ranges
-     192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24.
-  5. Key-like strings: sk- style keys and runs of 32+ base64/hex characters.
+     192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24. Boundaries are numeric, so an address
+     right after a letter, an underscore or a dot in a name (host_10.9.8.7, host.10.9.8.7) is
+     still found.
+  5. Key-like strings: sk- style keys (sk- and 4 or more characters, also right after an underscore or another symbol) and
+     runs of 32+ base64/hex characters that contain a digit or mix upper and lower case, also
+     right after a delimiter such as `==`. All-lowercase or all-uppercase letter runs without a
+     digit are left alone (long words and identifiers in prose).
 
-A count of replacements goes to stderr; the text itself is never echoed elsewhere.
+A count of replacements (only those that changed the text) goes to stderr; the text itself is
+never echoed elsewhere.
 """
 import os
 import re
@@ -24,9 +30,9 @@ ENV_VARS = ("ARM_SUBSCRIPTION_ID", "ARM_TENANT_ID", "TF_VAR_allowed_ip", "TF_VAR
 
 GUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-IPV4 = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-SK_KEY = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")
-LONG_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/=_-])")
+IPV4 = re.compile(r"(?<![0-9])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9]|\.[0-9])")
+SK_KEY = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{4,}")
+LONG_TOKEN = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/=_-])")
 
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0"}
 DOC_PREFIXES = ("192.0.2.", "198.51.100.", "203.0.113.")
@@ -41,9 +47,12 @@ def _ip_sub(match):
 
 def _token_sub(match):
     tok = match.group(0)
-    # Leave long words that are clearly not keys: Terraform/Azure resource paths
-    # are split on '/', so a 32+ run without digits is almost always prose.
-    if not any(c.isdigit() for c in tok):
+    # Leave long words that are clearly not keys: Terraform/Azure resource paths are split
+    # on '/', so a 32+ run of letters in one case without digits is almost always prose.
+    # A key-shaped run with a digit, or with both upper and lower case, is masked.
+    letters = [c for c in tok if c.isalpha()]
+    mixed_case = any(c.isupper() for c in letters) and any(c.islower() for c in letters)
+    if not any(c.isdigit() for c in tok) and not mixed_case:
         return tok
     return "<REDACTED>"
 
@@ -53,9 +62,17 @@ def redact(text, env=None):
     counts = {}
 
     def apply(name, pattern, repl, s):
-        new, n = pattern.subn(repl, s)
-        if n:
-            counts[name] = counts.get(name, 0) + n
+        changed = [0]
+
+        def wrapped(m):
+            out = repl(m) if callable(repl) else repl
+            if out != m.group(0):
+                changed[0] += 1
+            return out
+
+        new = pattern.sub(wrapped, s)
+        if changed[0]:
+            counts[name] = counts.get(name, 0) + changed[0]
         return new
 
     for var in ENV_VARS:
@@ -84,6 +101,8 @@ def selftest():
         "mail someone@example.org other a.b@contoso.com\n"
         "key sk-test-abcdefghijklmnop azure 3f9c2a7b8d1e4f60a5b2c3d4e5f60718\n"
         "words thisisaverylongidentifierwithoutanydigitsatall\n"
+        "host host_172.16.4.5 key2 AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIj\n"
+        "more x_sk-abcd1234 cfg==Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg== node.172.16.4.5\n"
     )
     out, counts = redact(sample, env)
     checks = [
@@ -98,6 +117,12 @@ def selftest():
         ("hex key masked", "3f9c2a7b8d1e" not in out),
         ("digitless word kept", "thisisaverylongidentifierwithoutanydigitsatall" in out),
         ("env var label used", "<ARM_SUBSCRIPTION_ID>" in out),
+        ("IPv4 right after an underscore masked", "host_172.16.4.5" not in out and "host_<IP>" in out),
+        ("digit-free mixed-case key masked", "AbCdEfGhIjKl" not in out),
+        ("short sk- key right after an underscore masked", "x_sk-abcd" not in out),
+        ("long token right after == masked", "Zm9vYmFy" not in out),
+        ("IPv4 right after a dot in a name masked", "node.172.16.4.5" not in out and "node.<IP>" in out),
+        ("kept matches are not counted as replacements", counts.get("long_token") == 3 and counts.get("ipv4") == 3),
     ]
     failed = 0
     for name, ok in checks:
