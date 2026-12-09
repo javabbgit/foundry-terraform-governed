@@ -1,0 +1,16 @@
+# Onboarding spec for one team of Demo Mortgage Co. (fictional), applied with
+#   python3 scripts/onboard.py onboarding/analytics.toml
+# Models are limited to the Azure AI Foundry aliases plus chat-default, the local model the gateway
+# reroutes to when a request is too sensitive for the Global deployment (it must be on the list, or the
+# reroute becomes a block). Budget is in USD; the gateway enforces it as a soft cap.
+
+[team]
+alias = "analytics"
+note = "Analytics: summaries and document search over synthetic loan files"
+models = ["chat-foundry", "embed-foundry-ca", "chat-default"]
+max_budget = 0.25
+budget_duration = "30d"
+rpm_limit = 10
+
+[key]
+alias = "analytics-app"

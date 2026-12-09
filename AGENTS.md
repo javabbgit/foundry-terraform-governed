@@ -48,6 +48,7 @@ Demo Mortgage Co. (fictional). All data is synthetic.
 10. Result files in `docs/` contain assertions, counts and PASS / FAIL only.
     Raw output goes through `python3 scripts/redact.py` first.
     No subscription IDs, tenant IDs, principal IDs, IP addresses or e-mail addresses.
+11. Never run `scripts/onboard.py`: it reads the gateway master key. Onboarding a team is run by the human.
 
 ## Conventions
 
