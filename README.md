@@ -46,6 +46,20 @@ One release run on a single day: one `terraform apply`, every check below, then 
 
 | Claim | How it is checked | Result | Evidence |
 | --- | --- | --- | --- |
+| Infrastructure is code | Plan gate on the saved plan; apply; a second plan shows no changes; resource group and tags | PASS 22/22 | [f4_plan.md](docs/f4_plan.md), [f4_apply.md](docs/f4_apply.md), [f4_rg.md](docs/f4_rg.md) |
+| Deployment type backs the residency claim | Actual SKUs: embedding Standard (Canada), chat GlobalStandard | PASS 16/16 | [f4_deployments.md](docs/f4_deployments.md), [f4_account.md](docs/f4_account.md) |
+| Keys stay in the secrets path | Key read from the account, written to Key Vault, read back, smoke-tested, written in place to the gateway | PASS 16/16 | [f4_smoke.md](docs/f4_smoke.md), [f4_keyvault.md](docs/f4_keyvault.md) |
+| Least privilege | Every role assignment compared with the expected list (names and counts only) | PASS 4/4 | [f4_rbac.md](docs/f4_rbac.md) |
+| Network open to one address only | 200 with a key from the allowed address; 403 firewall from a second egress | PASS 4/4 | [f4_network.md](docs/f4_network.md) |
+| Telemetry arrives | Diagnostic logs from both resources found in Log Analytics after the calls | PASS 2/2 | [f4_telemetry.md](docs/f4_telemetry.md) |
+| Cost has alerts | Resource-group budget and the portal-made subscription budget, amounts and thresholds | PASS 15/15 | [f4_budget.md](docs/f4_budget.md) |
+| Usable through the gateway | Both aliases answer; the audit row names the deployment; client sampling parameters are tolerated | PASS 7/7 | [f4_routing.md](docs/f4_routing.md) |
+| Routing by data residency | Synthetic PII at three levels against both deployments; audit rows match the matrix | PASS 7/7 | [f4_matrix.md](docs/f4_matrix.md) |
+| Detector failure and non-English | Presidio stopped, then French text: Global reroutes to local, Regional passes | PASS 4/4 | [f4_failcases.md](docs/f4_failcases.md) |
+| Team isolation | Teams without the aliases are refused; the Foundry team cannot reach other cloud models | PASS 8/8 | [f4_allowlist.md](docs/f4_allowlist.md) |
+| No prompt storage | A random marker sent three ways is absent from the whole database dump and every container log | PASS 6/6 | [f4_canary.md](docs/f4_canary.md) |
+| One-command onboarding | A new team from a spec file: created, both aliases answer, other models refused, then removed | PASS 10/10 | [f4_onboard.md](docs/f4_onboard.md) |
+| Nothing left after destroy | Resource group, tagged resources and the three soft-delete lists are empty; subscription budget kept | PASS 7/7 | [f4_destroy.md](docs/f4_destroy.md) |
 
 <!-- results:end -->
 
