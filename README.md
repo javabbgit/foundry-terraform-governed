@@ -67,7 +67,7 @@ Earlier phase results stay in [`docs/`](docs/progress.md) as history: `f1_*` (sk
 
 ## Cost
 
-- One full run of the earlier phase F3 (same resources and checks, with gpt-5-mini as the chat model then) cost the amount reconciled in [`docs/f3_cost.md`](docs/f3_cost.md), from Azure Cost Management 72 hours after apply. The release run's own reconciliation is added the same way.
+- One full run of the earlier phase F3 (same resources and checks, with gpt-5-mini as the chat model then) cost the amount reconciled in [`docs/f3_cost.md`](docs/f3_cost.md), from Azure Cost Management 72 hours after apply. The release run (F4, gpt-oss-120b) cost the amount reconciled in [`docs/f4_cost.md`](docs/f4_cost.md), also from Cost Management 72 hours after apply.
 - A resource-group budget of CA$20 is created and destroyed with the resources; a subscription budget made once in the portal stays. Budgets only notify; they do not stop spending.
 - Model capacity (TPM) is set small on purpose; reasoning tokens of gpt-oss-120b count against it and are billed. The gateway prices the chat alias at Azure's list price for gpt-oss-120b Global Standard (USD 0.15 input / 0.60 output per million tokens).
 
