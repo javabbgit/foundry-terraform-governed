@@ -10,6 +10,18 @@ Azure AI Foundry provisioned with Terraform and placed behind a governed LLM gat
 
 Related: the gateway itself, and a governed RAG and agent assistant built on it ([rag-agent-governed](https://github.com/javabbgit/rag-agent-governed)).
 
+## Demo
+
+Video walkthrough: [English narration](https://www.youtube.com/watch?v=6t8HsoLcY4s) · [Chinese narration](https://www.youtube.com/watch?v=dtAc2L6ntmg)
+
+Recorded on the v1.0 code with the Foundry resources already destroyed: the gateway shots are live, the Azure results come from the release run's files, and every pass count and the cost in the narration come from result files in this repository. The narration is a synthetic voice.
+
+![The gateway detects a synthetic social insurance number in a message and reroutes it from the global deployment to the local model](docs/media/s01.png)
+
+![The routing table: where each request may go by what the gateway's checks report and by deployment](docs/media/s03.png)
+
+![Short labels for the checks with each PASS count read from the Results table, printed in the terminal](docs/media/s10.png)
+
 ## Architecture
 
 ```mermaid
